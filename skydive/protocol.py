@@ -9,7 +9,10 @@ import os
 
 
 def runtime_dir() -> Path:
-    base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/skydive-{os.getuid()}"))
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData/Local")
+    else:
+        base = Path(os.environ.get("XDG_RUNTIME_DIR", f"/tmp/skydive-{os.getuid()}"))
     d = base / "skydive"
     d.mkdir(mode=0o700, parents=True, exist_ok=True)
     return d
