@@ -27,7 +27,13 @@ internal sealed class Hud : Window
     private bool closing;
 
     [STAThread]
-    private static void Main() => new Application().Run(new Hud());
+    private static void Main(string[] args)
+    {
+        if (args is ["--uia-worker"])
+            AccessibilityWorker.Run();
+        else
+            new Application().Run(new Hud());
+    }
 
     private Hud()
     {
