@@ -11,6 +11,7 @@ import subprocess
 import time
 from urllib.parse import urlencode, urlsplit
 
+from comtypes import COMError
 from PIL import ImageGrab
 from pycaw.pycaw import AudioUtilities
 from pyvda import AppView, VirtualDesktop, get_virtual_desktops
@@ -93,6 +94,7 @@ class WindowsDesktop:
     async def snapshot(self):
         active = user.GetForegroundWindow()
         current = VirtualDesktop.current().number
+        desktops = {str(desktop.id): number for number, desktop in enumerate(get_virtual_desktops(), 1)}
         windows = []
 
         @WNDPROC
@@ -109,8 +111,8 @@ class WindowsDesktop:
                 cls = ctypes.create_unicode_buffer(256)
                 user.GetClassNameW(wintypes.HWND(hwnd), cls, len(cls))
                 try:
-                    workspace = AppView(hwnd=hwnd).desktop.number
-                except (OSError, ValueError, AttributeError, RuntimeError):
+                    workspace = desktops.get(str(AppView(hwnd=hwnd).desktop_id), current)
+                except COMError:
                     workspace = current
                 windows.append(WindowInfo(hex(hwnd), _process_name(pid.value) or cls.value, title.value, workspace, rect.left, rect.top,
                                           rect.right-rect.left, rect.bottom-rect.top,
@@ -123,9 +125,12 @@ class WindowsDesktop:
     async def focus_address(self, address):
         hwnd = int(address, 16)
         handle = wintypes.HWND(hwnd)
-        desktop = AppView(hwnd=hwnd).desktop
-        if desktop.number != VirtualDesktop.current().number:
-            desktop.go()
+        try:
+            desktop_id = AppView(hwnd=hwnd).desktop_id
+        except COMError:
+            desktop_id = None
+        if desktop_id and desktop_id != VirtualDesktop.current().id:
+            VirtualDesktop(desktop_id=desktop_id).go()
         if user.IsIconic(handle):
             user.ShowWindow(handle, 9)
         if not user.SetForegroundWindow(handle):
@@ -442,5 +447,5 @@ class WindowsActions:
             else:
                 raise RuntimeError(f"{name} is unavailable on Windows")
             return ExecutionResult(True, summary, "local", (time.perf_counter()-start)*1000, action.raw_transcript)
-        except (RuntimeError, OSError, ValueError, brightness.ScreenBrightnessError) as exc:
+        except (COMError, RuntimeError, OSError, ValueError, brightness.ScreenBrightnessError) as exc:
             return ExecutionResult(False, str(exc), "local", (time.perf_counter()-start)*1000, action.raw_transcript)
