@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import socket
 import sys
 from pathlib import Path
+
+from skydive.protocol import CTL_SOCK
 
 
 def _sock_path() -> Path:
@@ -15,6 +18,8 @@ def _sock_path() -> Path:
 
 
 def send_ctl(payload: dict, timeout: float = 35.0) -> dict:
+    if os.name == "nt":
+        return asyncio.run(_send_pipe(payload, timeout))
     sock_path = _sock_path()
     with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
         s.settimeout(timeout)
@@ -29,6 +34,23 @@ def send_ctl(payload: dict, timeout: float = 35.0) -> dict:
             if b"\n" in data:
                 break
     raw = b"".join(chunks).decode("utf-8").strip()
+    return json.loads(raw) if raw else {"ok": False, "error": "empty reply"}
+
+
+async def _send_pipe(payload: dict, timeout: float) -> dict:
+    address = CTL_SOCK().read_text(encoding="ascii")
+    loop = asyncio.get_running_loop()
+    reader = asyncio.StreamReader()
+    protocol = asyncio.StreamReaderProtocol(reader)
+    async with asyncio.timeout(timeout):
+        transport, _ = await loop.create_pipe_connection(lambda: protocol, address)
+        writer = asyncio.StreamWriter(transport, protocol, reader, loop)
+        try:
+            writer.write((json.dumps(payload) + "\n").encode("utf-8"))
+            await writer.drain()
+            raw = await reader.readline()
+        finally:
+            writer.close()
     return json.loads(raw) if raw else {"ok": False, "error": "empty reply"}
 
 
