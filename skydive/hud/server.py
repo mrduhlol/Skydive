@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import json
+import os
 from pathlib import Path
 
 from skydive.protocol import HUD_SOCK, HudAudioEvent, HudEvent
@@ -29,8 +30,20 @@ class HudServer:
         self._clients = set()
         self._last = HudEvent("idle").to_json_line().encode()
         self._server = None
+        self._process = None
+        self._process_client = None
 
     async def start(self):
+        if os.name == "nt":
+            executable = os.environ.get("SKYDIVE_WINDOWS_HUD")
+            if executable:
+                self._process = await asyncio.create_subprocess_exec(
+                    executable, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE
+                )
+                self._process_client = asyncio.create_task(
+                    self._client(self._process.stdout, self._process.stdin)
+                )
+            return
         self.path.unlink(missing_ok=True)
         self._server = await asyncio.start_unix_server(
             self._client, path=self.path, start_serving=False, limit=4096
@@ -102,6 +115,16 @@ class HudServer:
                 writer.write(payload)
 
     async def stop(self):
+        if self._process:
+            self._process.stdin.close()
+            try:
+                await asyncio.wait_for(self._process.wait(), 2)
+            except TimeoutError:
+                if self._process.returncode is None:
+                    self._process.kill()
+                await self._process.wait()
+            await self._process_client
+            self._process = self._process_client = None
         if self._server:
             self._server.close()
             for writer in self._clients:
