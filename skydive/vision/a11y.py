@@ -2,6 +2,7 @@
 import asyncio
 from dataclasses import dataclass
 import json
+import os
 from pathlib import Path
 
 _WORKER = Path(__file__).with_name("atspi_worker.py")
@@ -41,8 +42,14 @@ class A11yClient:
 
     async def _start(self):
         if self._proc is None or self._proc.returncode is not None:
+            argv = ("/usr/bin/python3", str(_WORKER))
+            if os.name == "nt":
+                executable = os.environ.get("SKYDIVE_WINDOWS_HUD")
+                if not executable:
+                    raise OSError("Windows UI Automation worker is unavailable")
+                argv = (executable, "--uia-worker")
             self._proc = await asyncio.create_subprocess_exec(
-                "/usr/bin/python3", str(_WORKER), stdin=asyncio.subprocess.PIPE,
+                *argv, stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
                 limit=1024 * 1024,
             )
