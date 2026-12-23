@@ -257,6 +257,16 @@ class CodexBrain:
             await self._warm()
 
     async def _create_thread(self, model: str) -> str:
+        cwd = str(Path.home().anchor) if os.name == "nt" else "/"
+        instructions = PROMPT
+        if os.name == "nt":
+            instructions = instructions.replace("Linux Hyprland desktop controller", "Windows desktop controller")
+            instructions += (
+                "\nWindows platform overrides: use Windows apps, shortcuts, and paths. "
+                "Shell strings run in PowerShell and require user confirmation. "
+                "Only desktop 1 is exposed. The h actions are limited to killactive and fullscreen. "
+                "Use screenshot and pointer actions when semantic elements are unavailable."
+            )
         async with asyncio.timeout(30):
             result = await self._rpc(
                 "thread/start",
@@ -266,8 +276,8 @@ class CodexBrain:
                     "approvalPolicy": "never",
                     "ephemeral": True,
                     "config": {"web_search": "disabled"},
-                    "baseInstructions": PROMPT,
-                    "cwd": "/",
+                    "baseInstructions": instructions,
+                    "cwd": cwd,
                 },
             )
         return result["thread"]["id"]
@@ -299,7 +309,7 @@ class CodexBrain:
             "project_doc_max_bytes=0",
             "-c",
             'web_search="disabled"',
-            cwd="/",
+            cwd=str(Path.home().anchor) if os.name == "nt" else "/",
             env={**os.environ, "CODEX_HOME": str(self.codex_home)} if self.codex_home else None,
             stdin=asyncio.subprocess.PIPE,
             stdout=asyncio.subprocess.PIPE,
