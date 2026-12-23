@@ -145,7 +145,7 @@ class WindowsDesktop:
     def _desktop(number):
         if not 1 <= number <= 10:
             raise ValueError("Workspace must be between 1 and 10")
-        while len(get_virtual_desktops()) < number:
+        for _ in range(number - len(get_virtual_desktops())):
             VirtualDesktop.create()
         return VirtualDesktop(number)
 
