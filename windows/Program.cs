@@ -192,4 +192,3 @@ internal sealed class Hud : Window
             band.Height = 3;
     }
 }
-
