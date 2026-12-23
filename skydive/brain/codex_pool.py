@@ -264,7 +264,9 @@ class CodexBrain:
             instructions += (
                 "\nWindows platform overrides: use Windows apps, shortcuts, and paths. "
                 "Shell strings run in PowerShell and require user confirmation. "
-                "Only desktop 1 is exposed. The h actions are limited to killactive and fullscreen. "
+                "Workspace numbers 1–10 map to Windows virtual desktops. Use numeric workspace targets. "
+                "Window selectors are Windows handles formatted as address:0x…. Fullscreen maps to maximize/restore. "
+                "Hyprland-specific layout dispatchers are unavailable. "
                 "Use screenshot and pointer actions when semantic elements are unavailable."
             )
         async with asyncio.timeout(30):
