@@ -1,9 +1,6 @@
-﻿using System.ComponentModel;
-using System.Diagnostics;
-using System.IO;
-using System.Runtime.InteropServices;
-using System.Speech.Recognition;
-using System.Text.RegularExpressions;
+﻿using System.IO;
+using System.Text;
+using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
@@ -15,16 +12,19 @@ namespace Skydive.Windows;
 
 internal sealed class Hud : Window
 {
+    private readonly StreamWriter output = new(Console.OpenStandardOutput(), new UTF8Encoding(false)) { AutoFlush = true };
     private readonly Button toggle = new();
-    private readonly TextBlock status = new() { Foreground = Brushes.White, MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis };
-    private readonly Ellipse indicator = new() { Width = 7, Height = 7, Margin = new Thickness(10, 0, 0, 0) };
-    private readonly Rectangle[] bars = Enumerable.Range(0, 5).Select(_ => new Rectangle
+    private readonly TextBlock status = new() { Foreground = Brushes.White, MaxWidth = 360, TextWrapping = TextWrapping.Wrap };
+    private readonly ProgressBar progress = new() { Height = 3, Maximum = 1, Visibility = Visibility.Collapsed };
+    private readonly StackPanel confirmation = new() { Orientation = Orientation.Horizontal, Visibility = Visibility.Collapsed };
+    private readonly Rectangle[] bands = Enumerable.Range(0, 9).Select(_ => new Rectangle
     {
-        Width = 2, Height = 3, RadiusX = 1, RadiusY = 1, Margin = new Thickness(1), Fill = Brushes.LightSkyBlue,
+        Width = 2, Height = 3, RadiusX = 1, RadiusY = 1, Margin = new Thickness(1), Fill = Brushes.Silver,
     }).ToArray();
-    private readonly DesktopCommands commands = new();
-    private SpeechRecognitionEngine? recognizer;
-    private bool listening;
+    private long captureId;
+    private string confirmId = "";
+    private string state = "idle";
+    private bool closing;
 
     [STAThread]
     private static void Main() => new Application().Run(new Hud());
@@ -41,255 +41,149 @@ internal sealed class Hud : Window
         ShowActivated = false;
         Topmost = true;
 
-        var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(new Image
         {
             Source = new BitmapImage(new Uri("pack://application:,,,/SkydiveMark.png")),
-            Width = 27, Height = 27, Margin = new Thickness(0, 0, 8, 0),
+            Width = 26, Height = 26, Margin = new Thickness(0, 0, 7, 0),
         });
-        row.Children.Add(status);
-        var meter = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0),
-        };
-        foreach (var bar in bars)
-            meter.Children.Add(bar);
+        var meter = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        foreach (var band in bands)
+            meter.Children.Add(band);
         row.Children.Add(meter);
-        row.Children.Add(indicator);
+        status.Margin = new Thickness(9, 0, 0, 0);
+        status.VerticalAlignment = VerticalAlignment.Center;
+        row.Children.Add(status);
 
         var style = new ControlTemplate(typeof(Button));
         var pill = new FrameworkElementFactory(typeof(Border));
-        pill.SetValue(Border.BackgroundProperty, new SolidColorBrush(Color.FromRgb(13, 19, 29)));
-        pill.SetValue(Border.BorderBrushProperty, new SolidColorBrush(Color.FromRgb(63, 88, 113)));
-        pill.SetValue(Border.BorderThicknessProperty, new Thickness(1));
-        pill.SetValue(Border.CornerRadiusProperty, new CornerRadius(22));
-        pill.SetValue(Border.PaddingProperty, new Thickness(12, 6, 12, 6));
+        pill.SetValue(Border.BackgroundProperty, Brushes.Transparent);
         pill.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
         style.VisualTree = pill;
         toggle.Template = style;
         toggle.Cursor = System.Windows.Input.Cursors.Hand;
         toggle.Content = row;
-        toggle.Click += (_, _) => ToggleListening();
+        toggle.Click += (_, _) => Send(state is "acting" or "thinking" ? "stop" : "toggle_handsfree");
+
         var menu = new ContextMenu();
-        var quit = new MenuItem { Header = "Quit Skydive" };
-        quit.Click += (_, _) => Close();
-        menu.Items.Add(quit);
+        MenuItem AddMenu(string label, string command)
+        {
+            var item = new MenuItem { Header = label };
+            item.Click += (_, _) => Send(command);
+            menu.Items.Add(item);
+            return item;
+        }
+        AddMenu("Push to talk", "toggle_ptt");
+        AddMenu("Stop current task", "stop");
+        AddMenu("Quit Skydive", "quit");
         toggle.ContextMenu = menu;
-        Content = toggle;
-        SetListening(false, "Click to listen");
+
+        foreach (var (label, command) in new[] { ("Cancel", "reject"), ("Run", "confirm") })
+        {
+            var button = new Button { Content = label, Padding = new Thickness(10, 2, 10, 2), Margin = new Thickness(3) };
+            button.Click += (_, _) => Send(command, confirmId);
+            confirmation.Children.Add(button);
+        }
+
+        var stack = new StackPanel();
+        stack.Children.Add(toggle);
+        stack.Children.Add(progress);
+        stack.Children.Add(confirmation);
+        Content = new Border
+        {
+            CornerRadius = new CornerRadius(22), Background = new SolidColorBrush(Color.FromRgb(13, 19, 29)),
+            BorderBrush = new SolidColorBrush(Color.FromRgb(63, 88, 113)), BorderThickness = new Thickness(1),
+            Padding = new Thickness(12, 6, 12, 6), Child = stack,
+        };
+        status.Text = "Starting Skydive";
         SizeChanged += (_, _) =>
         {
             var area = SystemParameters.WorkArea;
             Left = area.Left + (area.Width - ActualWidth) / 2;
-            Top = area.Top + 12;
+            Top = area.Top + 10;
         };
+        Loaded += (_, _) => _ = Task.Run(ReadEvents);
         Closed += (_, _) =>
         {
-            var engine = recognizer;
-            recognizer = null;
-            engine?.Dispose();
+            if (!closing)
+                Send("quit");
+            output.Dispose();
         };
     }
 
-    private void SetListening(bool active, string message)
-    {
-        listening = active;
-        indicator.Fill = active ? Brushes.MediumSpringGreen : Brushes.SlateGray;
-        AutomationProperties.SetName(toggle, active ? "Stop listening" : "Start listening");
-        status.Text = message;
-        if (!active)
-            UpdateMeter(0);
-    }
-
-    private void ToggleListening()
+    private void Send(string command, string id = "")
     {
         try
         {
-            if (listening)
+            output.WriteLine(JsonSerializer.Serialize(new { cmd = command, confirm_id = id }));
+        }
+        catch (IOException)
+        {
+            closing = true;
+            Dispatcher.BeginInvoke(Close);
+        }
+    }
+
+    private async Task ReadEvents()
+    {
+        try
+        {
+            using var input = new StreamReader(Console.OpenStandardInput(), Encoding.UTF8);
+            while (await input.ReadLineAsync() is { } line)
             {
-                SetListening(false, "Stopping…");
-                toggle.IsEnabled = false;
-                recognizer!.RecognizeAsyncCancel();
-                return;
+                using var message = JsonDocument.Parse(line);
+                await Dispatcher.InvokeAsync(() => Apply(message.RootElement));
             }
-
-            recognizer ??= CreateRecognizer();
-            recognizer.RecognizeAsync(RecognizeMode.Multiple);
-            SetListening(true, "Listening");
         }
-        catch (Exception error) when (error is InvalidOperationException or PlatformNotSupportedException or COMException)
+        catch (IOException) { }
+        catch (OperationCanceledException) { }
+        finally
         {
-            toggle.IsEnabled = true;
-            SetListening(false, "Microphone unavailable");
-            toggle.ToolTip = error.Message;
-        }
-    }
-
-    private SpeechRecognitionEngine CreateRecognizer()
-    {
-        var installed = SpeechRecognitionEngine.InstalledRecognizers();
-        var current = System.Globalization.CultureInfo.CurrentUICulture;
-        var language = installed.FirstOrDefault(info => info.Culture.Equals(current))
-            ?? installed.FirstOrDefault(info => info.Culture.TwoLetterISOLanguageName == "en")
-            ?? throw new InvalidOperationException("Install an English Windows desktop speech recognizer.");
-        var engine = new SpeechRecognitionEngine(language.Id);
-        try
-        {
-            engine.LoadGrammar(new DictationGrammar());
-            engine.SetInputToDefaultAudioDevice();
-            engine.AudioLevelUpdated += (_, args) => Dispatcher.InvokeAsync(() =>
+            await Dispatcher.InvokeAsync(() =>
             {
-                if (recognizer == engine && listening)
-                    UpdateMeter(args.AudioLevel);
+                closing = true;
+                Close();
             });
-            engine.SpeechRecognized += (_, args) => Dispatcher.InvokeAsync(() =>
+        }
+    }
+
+    private void Apply(JsonElement message)
+    {
+        string Text(string key) => message.TryGetProperty(key, out var value) ? value.GetString() ?? "" : "";
+        long Number(string key) => message.TryGetProperty(key, out var value) && value.TryGetInt64(out var number) ? number : 0;
+        var id = Number("capture_id");
+        if (Text("type") == "audio")
+        {
+            if (state == "listening" && id == captureId && message.TryGetProperty("bands", out var amplitudes))
             {
-                if (recognizer == engine && listening && args.Result.Confidence >= 0.55)
-                    Execute(args.Result.Text);
-            });
-            engine.RecognizeCompleted += (_, args) => Dispatcher.InvokeAsync(() =>
-            {
-                if (recognizer != engine)
-                    return;
-                toggle.IsEnabled = true;
-                SetListening(false, args.Error is null ? "Click to listen" : "Listening stopped");
-                toggle.ToolTip = args.Error?.Message;
-            });
-            return engine;
+                for (var i = 0; i < bands.Length && i < amplitudes.GetArrayLength(); i++)
+                    bands[i].Height = 3 + 18 * Math.Clamp(amplitudes[i].GetDouble(), 0, 1);
+            }
+            return;
         }
-        catch
+
+        state = Text("state");
+        captureId = id;
+        confirmId = Text("confirm_id");
+        var armed = message.TryGetProperty("handsfree", out var handsfree) && handsfree.GetBoolean();
+        var summary = Text("summary");
+        var command = Text("command");
+        status.Text = command.Length > 0 ? command : state switch
         {
-            engine.Dispose();
-            throw;
-        }
+            "idle" => armed ? "Listening" : "Click to listen",
+            "listening" => "Listening",
+            "thinking" => "Thinking…",
+            _ => summary.Length > 0 ? summary : state,
+        };
+        status.Foreground = armed || state == "listening" ? Brushes.PaleGreen : Brushes.White;
+        AutomationProperties.SetName(toggle, state is "thinking" or "acting" ? "Stop current task" : armed ? "Stop listening" : "Start listening");
+        confirmation.Visibility = confirmId.Length > 0 && Text("kind") == "confirm" ? Visibility.Visible : Visibility.Collapsed;
+        progress.Visibility = state == "acting" && confirmation.Visibility == Visibility.Collapsed ? Visibility.Visible : Visibility.Collapsed;
+        var amount = message.TryGetProperty("progress", out var value) ? value.GetDouble() : -1;
+        progress.IsIndeterminate = amount < 0;
+        progress.Value = Math.Clamp(amount, 0, 1);
+        foreach (var band in bands)
+            band.Height = 3;
     }
-
-    private void UpdateMeter(int level)
-    {
-        for (var i = 0; i < bars.Length; i++)
-            bars[i].Height = 3 + Math.Min(14, level * (3 - Math.Abs(2 - i)) / 12.0);
-    }
-
-    private void Execute(string transcript)
-    {
-        try
-        {
-            status.Text = commands.Execute(transcript);
-            toggle.ToolTip = transcript;
-        }
-        catch (Exception error) when (error is Win32Exception or COMException or IOException or UnauthorizedAccessException)
-        {
-            status.Text = "Windows couldn't run that";
-            toggle.ToolTip = error.Message;
-        }
-    }
-}
-
-internal sealed class DesktopCommands
-{
-    private static readonly Regex LeadIn = new(@"^(?:(?:hey skydive|skydive|please|could you|can you|would you)\b[\s,]*)+", RegexOptions.IgnoreCase);
-    private static readonly Regex OpenRequest = new(@"^(?:open|launch|start|bring up|pull up|run)(?: up)?\s+(.+)$", RegexOptions.IgnoreCase);
-    private static readonly Regex WebRequest = new(@"^(?:search(?: the web)? for|look up|google|find online)\s+(.+)$", RegexOptions.IgnoreCase);
-    private static readonly Regex Steps = new(@",?\s+(?:and\s+then|then)\s+", RegexOptions.IgnoreCase);
-    private static readonly Dictionary<string, string> BuiltIn = new(StringComparer.OrdinalIgnoreCase)
-    {
-        ["notepad"] = "notepad.exe", ["calculator"] = "ms-calculator:", ["calc"] = "ms-calculator:",
-        ["file explorer"] = "explorer.exe", ["explorer"] = "explorer.exe", ["settings"] = "ms-settings:",
-        ["windows settings"] = "ms-settings:", ["task manager"] = "taskmgr.exe",
-        ["browser"] = "https://www.google.com/", ["default browser"] = "https://www.google.com/",
-        ["downloads"] = "shell:Downloads", ["documents"] = "shell:Personal",
-    };
-
-    public string Execute(string transcript)
-    {
-        var steps = Steps.Split(transcript);
-        if (steps.Length > 5)
-            return "Try five actions or fewer";
-
-        var plan = new List<(string Label, Action Run)>();
-        foreach (var step in steps)
-        {
-            var command = LeadIn.Replace(step.Trim(), "").TrimEnd('.', '?', '!', ',', ' ');
-            command = Regex.Replace(command, @"\s+(?:for me|please)$", "", RegexOptions.IgnoreCase);
-            var action = Resolve(command);
-            if (action is null)
-                return $"Couldn't act on “{command}”";
-            plan.Add(action.Value);
-        }
-
-        foreach (var action in plan)
-            action.Run();
-
-        return plan.Count == 1 ? plan[0].Label : $"Sent {plan.Count} actions";
-    }
-
-    private static (string, Action)? Resolve(string command)
-    {
-        var lower = command.ToLowerInvariant();
-        if (lower is "show desktop" or "show the desktop" or "go to the desktop")
-            return ("Desktop", () => Shortcut(0x5B, 0x44));
-        if ((lower.Contains("volume") || lower.Contains("sound")) && Regex.IsMatch(lower, @"\b(up|raise|increase|louder|down|lower|decrease|quieter)\b"))
-        {
-            var raise = Regex.IsMatch(lower, @"\b(up|raise|increase|louder)\b");
-            return (raise ? "Volume up" : "Volume down", () => Key(raise ? (byte)0xAF : (byte)0xAE));
-        }
-        if (Regex.IsMatch(lower, @"^(?:toggle mute|mute(?: the)? (?:sound|volume|audio)|mute)$"))
-            return ("Toggled mute", () => Key(0xAD));
-
-        var search = WebRequest.Match(command);
-        if (search.Success)
-        {
-            var query = search.Groups[1].Value;
-            return ("Opened web search", () => Open("https://www.google.com/search?q=" + Uri.EscapeDataString(query)));
-        }
-
-        var launch = OpenRequest.Match(command);
-        if (!launch.Success)
-            return null;
-
-        var name = Regex.Replace(launch.Groups[1].Value, @"^(?:the|my)\s+|\s+app$", "", RegexOptions.IgnoreCase);
-        var target = BuiltIn.GetValueOrDefault(name) ?? FindInstalledApp(name);
-        return target is null ? null : ($"Opening {name}", () => Open(target));
-    }
-
-    private static string? FindInstalledApp(string name)
-    {
-        var shellType = Type.GetTypeFromProgID("Shell.Application");
-        if (shellType is null)
-            return null;
-        dynamic shell = Activator.CreateInstance(shellType)!;
-        dynamic? folder = shell.NameSpace("shell:AppsFolder");
-        if (folder is null)
-            return null;
-
-        foreach (dynamic app in folder.Items())
-        {
-            string label = app.Name;
-            if (string.Equals(label, name, StringComparison.OrdinalIgnoreCase))
-                return @"shell:AppsFolder\" + (string)app.Path;
-        }
-        return null;
-    }
-
-    private static void Open(string target)
-    {
-        using var process = Process.Start(new ProcessStartInfo(target) { UseShellExecute = true });
-    }
-
-    private static void Key(byte key)
-    {
-        keybd_event(key, 0, 0, UIntPtr.Zero);
-        keybd_event(key, 0, 2, UIntPtr.Zero);
-    }
-
-    private static void Shortcut(byte modifier, byte key)
-    {
-        keybd_event(modifier, 0, 0, UIntPtr.Zero);
-        Key(key);
-        keybd_event(modifier, 0, 2, UIntPtr.Zero);
-    }
-
-    [DllImport("user32.dll")]
-    private static extern void keybd_event(byte virtualKey, byte scanCode, uint flags, UIntPtr extraInfo);
 }
 
