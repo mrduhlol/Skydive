@@ -151,6 +151,37 @@ class WindowsDesktop:
         if follow:
             target.go()
 
+    async def _directional_action(self, direction, *, swap):
+        vectors = {"l": (-1, 0), "r": (1, 0), "u": (0, -1), "d": (0, 1)}
+        dx, dy = vectors[direction[0]]
+        snap = await self.snapshot()
+        active = next((w for w in snap.windows if w.address == snap.active_window), None)
+        if active is None:
+            raise RuntimeError("No active window")
+
+        candidates = []
+        for window in snap.windows:
+            if (window.address == active.address or window.workspace_id != active.workspace_id
+                    or user.IsIconic(wintypes.HWND(int(window.address, 16)))):
+                continue
+            x = window.x + window.width / 2 - active.x - active.width / 2
+            y = window.y + window.height / 2 - active.y - active.height / 2
+            forward = x * dx + y * dy
+            if forward > 0:
+                candidates.append((forward + 2 * abs(x * dy - y * dx), window))
+        if not candidates:
+            raise RuntimeError(f"No window {direction} of active window")
+        other = min(candidates, key=lambda candidate: candidate[0])[1]
+        if not swap:
+            await self.focus_address(other.address)
+            return
+        for source, target in ((active, other), (other, active)):
+            handle = wintypes.HWND(int(source.address, 16))
+            if user.IsZoomed(handle):
+                user.ShowWindow(handle, 9)
+            if not user.SetWindowPos(handle, None, target.x, target.y, target.width, target.height, 0x14):
+                raise ctypes.WinError(ctypes.get_last_error())
+
     async def launch_exec(self, command, workspace=None):
         args = shlex.split(command)
         if len(args) != 1:
@@ -171,6 +202,12 @@ class WindowsDesktop:
             return "ok"
         if dispatcher == "focuswindow" and args.startswith("address:"):
             await self.focus_address(args.removeprefix("address:"))
+            return "ok"
+        if dispatcher in ("movefocus", "swapwindow"):
+            direction = args.lower() or "r"
+            if direction not in ("l", "r", "u", "d", "left", "right", "up", "down"):
+                raise ValueError("Expected a window direction")
+            await self._directional_action(direction, swap=dispatcher == "swapwindow")
             return "ok"
         handle = wintypes.HWND(user.GetForegroundWindow())
         if not handle:
