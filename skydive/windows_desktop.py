@@ -7,10 +7,14 @@ from io import BytesIO
 import os
 from pathlib import Path
 import shlex
+import subprocess
 import time
 from urllib.parse import urlencode, urlsplit
 
 from PIL import ImageGrab
+from pycaw.pycaw import AudioUtilities
+from pyvda import AppView, VirtualDesktop, get_virtual_desktops
+import screen_brightness_control as brightness
 
 from skydive.hypr.apps import AppEntry, AppIndex, normalize
 from skydive.protocol import DesktopSnapshot, ExecutionResult, MonitorInfo, WindowInfo
@@ -38,8 +42,10 @@ class WindowsApps(AppIndex):
             entry = AppEntry(key, name, (target,), Path(target).stem)
             self.entries[key] = entry
             self.names[key] = entry
-        for alias, key in {"files": "file explorer", "explorer": "file explorer", "calc": "calculator"}.items():
-            self.names[alias] = self.entries[key]
+        for alias, key in {"files": "file explorer", "explorer": "file explorer", "calc": "calculator",
+                           "zen browser": "zen", "browser": "zen", "web browser": "zen"}.items():
+            if key in self.entries:
+                self.names[alias] = self.entries[key]
 
 
 class WindowsDesktop:
@@ -66,6 +72,7 @@ class WindowsDesktop:
 
     async def snapshot(self):
         active = user.GetForegroundWindow()
+        current = VirtualDesktop.current().number
         windows = []
 
         @WNDPROC
@@ -81,40 +88,79 @@ class WindowsDesktop:
                 user.GetWindowThreadProcessId(wintypes.HWND(hwnd), ctypes.byref(pid))
                 cls = ctypes.create_unicode_buffer(256)
                 user.GetClassNameW(wintypes.HWND(hwnd), cls, len(cls))
-                windows.append(WindowInfo(hex(hwnd), cls.value, title.value, 1, rect.left, rect.top,
-                                          rect.right-rect.left, rect.bottom-rect.top, pid=pid.value))
+                try:
+                    workspace = AppView(hwnd=hwnd).desktop.number
+                except (OSError, ValueError, AttributeError, RuntimeError):
+                    workspace = current
+                windows.append(WindowInfo(hex(hwnd), cls.value, title.value, workspace, rect.left, rect.top,
+                                          rect.right-rect.left, rect.bottom-rect.top,
+                                          fullscreen=bool(user.IsZoomed(wintypes.HWND(hwnd))), pid=pid.value))
             return True
 
         user.EnumWindows(visit, 0)
-        return DesktopSnapshot(1, hex(active) if active else None, self.monitors(), tuple(windows))
+        return DesktopSnapshot(current, hex(active) if active else None, self.monitors(), tuple(windows))
 
     async def focus_address(self, address):
-        handle = wintypes.HWND(int(address, 16))
+        hwnd = int(address, 16)
+        handle = wintypes.HWND(hwnd)
+        desktop = AppView(hwnd=hwnd).desktop
+        if desktop.number != VirtualDesktop.current().number:
+            desktop.go()
         if user.IsIconic(handle):
             user.ShowWindow(handle, 9)
         if not user.SetForegroundWindow(handle):
             raise RuntimeError("Windows refused to focus that window")
 
     async def workspace(self, number):
-        if number != 1:
-            raise RuntimeError("Numbered workspaces are unavailable on Windows")
+        desktop = self._desktop(number)
+        if desktop.number != VirtualDesktop.current().number:
+            desktop.go()
+
+    @staticmethod
+    def _desktop(number):
+        if not 1 <= number <= 10:
+            raise ValueError("Workspace must be between 1 and 10")
+        while len(get_virtual_desktops()) < number:
+            VirtualDesktop.create()
+        return VirtualDesktop(number)
+
+    async def move_to_workspace(self, number, follow=False, address=None):
+        app = AppView(hwnd=int(address, 16)) if address else AppView.current()
+        target = self._desktop(number)
+        app.move(target)
+        if follow:
+            target.go()
 
     async def launch_exec(self, command, workspace=None):
         args = shlex.split(command)
         if len(args) != 1:
             raise RuntimeError("Expected one installed application")
+        if workspace is not None:
+            await self.workspace(workspace)
         os.startfile(args[0])
 
     async def dispatch_action(self, dispatcher, args=""):
+        args = str(args).strip()
+        if dispatcher == "workspace":
+            await self.workspace(int(args))
+            return "ok"
+        if dispatcher in ("movetoworkspace", "movetoworkspacesilent"):
+            number, _, address = args.partition(",")
+            await self.move_to_workspace(int(number), dispatcher == "movetoworkspace",
+                                         address.strip().removeprefix("address:") or None)
+            return "ok"
+        if dispatcher == "focuswindow" and args.startswith("address:"):
+            await self.focus_address(args.removeprefix("address:"))
+            return "ok"
         handle = wintypes.HWND(user.GetForegroundWindow())
         if not handle:
             raise RuntimeError("No active window")
-        if dispatcher == "killactive":
+        if dispatcher == "closewindow" and args.startswith("address:"):
+            handle = wintypes.HWND(int(args.removeprefix("address:"), 16))
+        if dispatcher in ("killactive", "closewindow"):
             user.PostMessageW(handle, 0x0010, 0, 0)
         elif dispatcher == "fullscreen":
             user.ShowWindow(handle, 9 if user.IsZoomed(handle) else 3)
-        elif dispatcher == "workspace":
-            await self.workspace(int(args))
         else:
             raise RuntimeError(f"Unsupported desktop action on Windows: {dispatcher}")
         return "ok"
@@ -254,10 +300,23 @@ class WindowsActions:
     def __init__(self, desktop, apps, desktop_input):
         self.desktop, self.apps, self.input = desktop, apps, desktop_input
 
-    async def open_zen(self, url, workspace=None):
+    async def open_zen(self, url, workspace=None, *, use_zen=True):
         parsed = urlsplit(url)
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             raise ValueError("Expected an HTTP(S) URL")
+        snap = await self.desktop.snapshot()
+        if workspace is not None:
+            await self.desktop.workspace(workspace)
+        zen = self.apps.entries.get("zen") if use_zen else None
+        if zen:
+            target = workspace or snap.active_workspace
+            windows = [w for w in snap.windows if "zen" in w.title.casefold()]
+            existing = next((w for w in windows if w.workspace_id == target), None)
+            if existing:
+                await self.desktop.focus_address(existing.address)
+            flag = "--new-window" if windows and not existing else "--new-tab"
+            os.startfile(zen.argv[0], arguments=subprocess.list2cmdline([flag, url]))
+            return f"Sent URL to Zen on workspace {target}"
         os.startfile(url)
         return "Opened in the default browser"
 
@@ -273,35 +332,53 @@ class WindowsActions:
                 entry = self.apps.resolve(args["app"])
                 if not entry:
                     raise ValueError(f"Application not found: {args['app']}")
-                await self.desktop.workspace(args.get("workspace", 1))
                 snapshot = await self.desktop.snapshot()
-                window = next((w for w in snapshot.windows if normalize(w.title).startswith(normalize(entry.name))), None)
+                workspace = args.get("workspace")
+                target = workspace or snapshot.active_workspace
+                matches = [w for w in snapshot.windows if normalize(w.title).endswith(normalize(entry.name))
+                           or normalize(w.app_class) == normalize(entry.wm_class)]
+                window = next((w for w in matches if w.workspace_id == target), None)
+                if not window and matches and workspace is None and not args.get("current_workspace"):
+                    window = matches[0]
                 if window:
                     await self.desktop.focus_address(window.address)
+                elif name == "app.focus":
+                    raise ValueError(f"No matching {entry.name} window")
                 else:
+                    await self.desktop.workspace(target)
                     os.startfile(entry.argv[0])
                 summary = f"{'Focused' if window else 'Opened'} {entry.name}"
             elif name in ("web.open", "web.search"):
                 url = args["url"] if name == "web.open" else "https://www.google.com/search?" + urlencode({"q": args["query"]})
-                summary = await self.open_zen(url)
+                summary = await self.open_zen(url, args.get("workspace"), use_zen=args.get("browser") == "zen")
+            elif name == "window.move":
+                await self.desktop.move_to_workspace(args["workspace"], args.get("follow", False))
+                summary = action.raw_transcript or name
             elif name in ("window.close", "window.fullscreen", "workspace.switch"):
                 dispatcher = {"window.close": "killactive", "window.fullscreen": "fullscreen",
                               "workspace.switch": "workspace"}[name]
                 summary = await self.desktop.dispatch_action(dispatcher, args.get("workspace", ""))
-            elif name in ("audio.mute", "audio.adjust", "media.play_pause", "media.next", "media.prev"):
+            elif name in ("media.play_pause", "media.next", "media.prev"):
                 audio = {"media.play_pause": 0xB3, "media.next": 0xB0, "media.prev": 0xB1}
-                if name in audio:
-                    self.input.press(audio[name])
+                self.input.press(audio[name])
+                summary = action.raw_transcript or name
+            elif name in ("audio.mute", "audio.adjust"):
+                volume = AudioUtilities.GetSpeakers().EndpointVolume
+                if name == "audio.mute":
+                    state = args.get("state", "toggle")
+                    volume.SetMute(int(not volume.GetMute()) if state == "toggle" else int(state), None)
                 else:
-                    if name == "audio.mute" and args.get("state", "toggle") == "toggle":
-                        self.input.press(0xAD)
-                    elif name == "audio.adjust" and "delta" in args:
-                        delta = int(args["delta"])
-                        for _ in range(max(1, min(50, round(abs(delta)/2)))) if delta else ():
-                            self.input.press(0xAF if delta > 0 else 0xAE)
-                    else:
-                        raise RuntimeError("Use a relative volume change or toggle mute on Windows")
-                summary = name
+                    percent = args.get("percent")
+                    if percent is None:
+                        percent = volume.GetMasterVolumeLevelScalar() * 100 + args["delta"]
+                    volume.SetMasterVolumeLevelScalar(max(0, min(100, percent)) / 100, None)
+                summary = action.raw_transcript or name
+            elif name == "brightness.adjust":
+                value = args.get("percent")
+                if value is None:
+                    value = f"{int(args['delta']):+}"
+                await asyncio.to_thread(brightness.set_brightness, value)
+                summary = action.raw_transcript or name
             elif name in ("keyboard.copy", "keyboard.paste"):
                 await self.input.key_combo("CTRL+C" if name == "keyboard.copy" else "CTRL+V")
                 summary = name
