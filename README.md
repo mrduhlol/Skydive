@@ -75,6 +75,18 @@ flowchart LR
 
 ## Requirements
 
+### Windows preview
+
+The native Windows app runs locally and does not require a Codex login, API key, or cloud account. Install the .NET 10 SDK on Windows and run:
+
+```powershell
+dotnet run --project windows/Skydive.Windows.csproj
+```
+
+Type a command or select **Listen** and speak one of the phrases shown in the window. Voice input uses an installed English Windows desktop speech recognizer and the default microphone. Typed input works without either. The preview supports launching Notepad, Calculator, File Explorer, and Settings, plus adjusting or muting volume. Vision and multi-step AI planning are outside this preview.
+
+### Linux
+
 - **OS / Compositor:** Linux running **Hyprland** (tested on **Omarchy Linux** / Arch Linux)
 - **Python:** 3.12 or 3.13
 - **System tools:** `quickshell`, `grim`, `wtype`, `wpctl`, `brightnessctl` (optional), `codex` CLI (for Tier-2 agentic tasks)
