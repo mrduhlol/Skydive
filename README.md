@@ -86,7 +86,9 @@ python -m pip install -e .
 .\windows\start.ps1
 ```
 
-Click the floating logo to toggle hands-free mode. Right-click it for push-to-talk, stop, and quit. Use `skydive-ctl status` to check the microphone and worker state, or start with `-NoBrain` to skip Codex. Windows currently exposes one desktop to Skydive. Hyprland-specific window and workspace operations, Zen tab and history integration, brightness, and absolute audio settings are outside this preview.
+Click the floating logo to toggle hands-free mode. Right-click it for push-to-talk, stop, and quit. Use `skydive-ctl status` to check the microphone and worker state, or start with `-NoBrain` to skip Codex.
+
+The same workspace voice commands switch Windows virtual desktops 1–10 and move windows between them. Skydive creates missing desktops as needed. Volume and mute use the default audio output. Brightness works on displays Windows can control. If Zen is installed, Skydive reads its saved tabs and history from the Windows profile. Fullscreen uses Windows maximize and restore. Hyprland's tiling layouts, floating rules, and split modes remain Linux-specific.
 
 ### Linux
 
