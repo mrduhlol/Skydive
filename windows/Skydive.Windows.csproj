@@ -8,5 +8,6 @@
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="System.Speech" Version="10.0.0" />
+    <Resource Include="../assets/skydive-mark.png" Link="SkydiveMark.png" />
   </ItemGroup>
 </Project>
