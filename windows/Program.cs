@@ -4,6 +4,7 @@ using System.Text.Json;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
@@ -46,6 +47,11 @@ internal sealed class Hud : Window
         ShowInTaskbar = false;
         ShowActivated = false;
         Topmost = true;
+        SourceInitialized += (_, _) =>
+        {
+            if (PresentationSource.FromVisual(this) is HwndSource source)
+                source.AddHook(KeepDesktopFocus);
+        };
 
         var row = new StackPanel { Orientation = Orientation.Horizontal };
         row.Children.Add(new Image
@@ -115,6 +121,17 @@ internal sealed class Hud : Window
                 Send("quit");
             output.Dispose();
         };
+    }
+
+    private static IntPtr KeepDesktopFocus(IntPtr hwnd, int message, IntPtr wParam, IntPtr lParam, ref bool handled)
+    {
+        const int MouseActivate = 0x0021;
+        const int NoActivate = 3;
+        if (message != MouseActivate)
+            return IntPtr.Zero;
+
+        handled = true;
+        return new IntPtr(NoActivate);
     }
 
     private void Send(string command, string id = "")
