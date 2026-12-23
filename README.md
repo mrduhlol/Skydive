@@ -77,15 +77,16 @@ flowchart LR
 
 ### Windows preview
 
-The native Windows app runs locally and does not require a Codex login, API key, or cloud account. Install the .NET 10 SDK on Windows and run:
+The Windows port uses the same Python daemon, Silero VAD, Parakeet ASR, local command router, Codex planner, and HUD event protocol as Linux. The floating HUD and native desktop adapters use Windows APIs. Local voice and desktop commands work without an account. Complex agentic tasks use your Codex CLI authentication.
+
+Install Python 3.12 or 3.13 and the .NET 10 SDK. Put the same two model files and directories listed under Linux requirements in your Windows user profile. From the repository root:
 
 ```powershell
-dotnet run --project windows/Skydive.Windows.csproj
+python -m pip install -e .
+.\windows\start.ps1
 ```
 
-Click the floating Skydive logo to start listening. The mic stays active across requests until you click again. Right-click the logo to quit. Skydive uses local Windows desktop dictation and the default microphone. Install an English desktop speech recognizer if your current Windows language has no recognizer.
-
-Try “could you bring up Calculator for me?”, “turn the volume down”, or “open File Explorer and then show the desktop.” Skydive can launch installed apps by their Windows app names, open common folders, change volume, and open web searches in your browser. Desktop commands run offline. Web searches need internet access. The Windows app currently handles those desktop intents and explicit “then” sequences. Screen understanding and general AI planning are still pending.
+Click the floating logo to toggle hands-free mode. Right-click it for push-to-talk, stop, and quit. Use `skydive-ctl status` to check the microphone and worker state, or start with `-NoBrain` to skip Codex. Windows currently exposes one desktop to Skydive. Hyprland-specific window and workspace operations, Zen tab and history integration, brightness, and absolute audio settings are outside this preview.
 
 ### Linux
 
