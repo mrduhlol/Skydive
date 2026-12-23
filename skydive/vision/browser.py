@@ -2,6 +2,7 @@
 
 import json
 from contextlib import closing
+import os
 from pathlib import Path
 import sqlite3
 
@@ -63,7 +64,8 @@ _ZEN_SESSIONS = "zen-sessions.jsonlz4"
 def _discover() -> Path | None:
     newest = -1
     profile = None
-    zen_root = Path.home() / ".zen"
+    zen_root = (Path(os.environ.get("APPDATA") or Path.home() / "AppData/Roaming") / "zen"
+                if os.name == "nt" else Path.home() / ".zen")
     candidates = list(zen_root.glob("*")) + list((zen_root / "Profiles").glob("*"))
     for path in candidates:
         if not path.is_dir() or path.name == "Profiles":
