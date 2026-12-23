@@ -82,12 +82,21 @@ class SkydiveDaemon:
         self.enable_mic = enable_mic
         self.enable_brain = enable_brain
 
-        self.hypr = HyprClient()
-        self.apps = AppIndex()
+        if os.name == "nt":
+            from skydive.windows_desktop import WindowsActions, WindowsApps, WindowsCapture, WindowsDesktop, WindowsInput
+
+            self.hypr = WindowsDesktop()
+            self.apps = WindowsApps()
+            self.capturer = WindowsCapture()
+            self.vinput = WindowsInput()
+            self.local_exec = WindowsActions(self.hypr, self.apps, self.vinput)
+        else:
+            self.hypr = HyprClient()
+            self.apps = AppIndex()
+            self.local_exec = LocalExecutor(self.hypr, self.apps)
+            self.capturer = ScreenCapturer()
+            self.vinput = WaylandInput()
         self.router = CommandRouter(self.apps)
-        self.local_exec = LocalExecutor(self.hypr, self.apps)
-        self.capturer = ScreenCapturer()
-        self.vinput = WaylandInput()
         self.brain = CodexBrainPool()
         self.hud = HudServer(
             on_stop=self._on_emergency_stop,
@@ -163,9 +172,9 @@ class SkydiveDaemon:
         await self._start_ctl_server()
         PID_FILE().write_text(str(os.getpid()))
 
-        warm_tasks: list[asyncio.Future[Any] | asyncio.Task[Any]] = [
-            asyncio.create_task(self.voice.start(start_mic=self.enable_mic)),
-        ]
+        warm_tasks: list[asyncio.Task[Any]] = []
+        if self.enable_mic or os.name != "nt":
+            warm_tasks.append(asyncio.create_task(self.voice.start(start_mic=self.enable_mic)))
         if self.enable_brain:
             warm_tasks.append(asyncio.create_task(self.brain.warm()))
 
@@ -185,6 +194,9 @@ class SkydiveDaemon:
             log.warning("WaylandInput connect warning: %s", exc)
 
     async def _start_ctl_server(self) -> None:
+        if os.name == "nt":
+            # The Windows HUD uses private process pipes.
+            return
         sock_path = CTL_SOCK()
         sock_path.unlink(missing_ok=True)
         self._ctl_server = await asyncio.start_unix_server(self._handle_ctl_client, path=str(sock_path))
@@ -693,7 +705,7 @@ class SkydiveDaemon:
             if kind == "sh":
                 target = action[1]
                 cmd = target if isinstance(target, str) else shlex.join(target)
-                if _DESTRUCTIVE.search(cmd.replace("'", "").replace('"', "")):
+                if os.name == "nt" or _DESTRUCTIVE.search(cmd.replace("'", "").replace('"', "")):
                     confirm_id = uuid.uuid4().hex[:12]
                     self._pending_confirm = {
                         "id": confirm_id,
@@ -775,7 +787,10 @@ class SkydiveDaemon:
         return res
 
     async def _run_shell(self, target):
-        argv = ["bash", "-lc", target] if isinstance(target, str) else target
+        if isinstance(target, str):
+            argv = ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command", target] if os.name == "nt" else ["bash", "-lc", target]
+        else:
+            argv = target
         cmd_preview = (target if isinstance(target, str) else shlex.join(target)).strip().splitlines()[0][:72]
         await self._on_hud_event(
             HudEvent(
@@ -792,13 +807,16 @@ class SkydiveDaemon:
             *argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            start_new_session=True,
+            start_new_session=os.name != "nt",
         )
         try:
             out, err = await asyncio.wait_for(proc.communicate(), timeout=15.0)
         except (TimeoutError, asyncio.CancelledError) as exc:
             try:
-                os.killpg(proc.pid, signal.SIGKILL)
+                if os.name == "nt":
+                    proc.kill()
+                else:
+                    os.killpg(proc.pid, signal.SIGKILL)
             except ProcessLookupError:
                 pass
             await proc.wait()
@@ -913,8 +931,9 @@ def main() -> int:
     async def _run() -> None:
         daemon = SkydiveDaemon(enable_mic=enable_mic, enable_brain=enable_brain)
         loop = asyncio.get_running_loop()
-        for sig in (signal.SIGINT, signal.SIGTERM):
-            loop.add_signal_handler(sig, lambda: asyncio.create_task(daemon.stop()))
+        if os.name != "nt":
+            for sig in (signal.SIGINT, signal.SIGTERM):
+                loop.add_signal_handler(sig, lambda: asyncio.create_task(daemon.stop()))
         await daemon.start()
         try:
             await daemon.wait_forever()
