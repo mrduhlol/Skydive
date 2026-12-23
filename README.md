@@ -83,7 +83,9 @@ The native Windows app runs locally and does not require a Codex login, API key,
 dotnet run --project windows/Skydive.Windows.csproj
 ```
 
-Type a command or select **Listen** and speak one of the phrases shown in the window. Voice input uses an installed English Windows desktop speech recognizer and the default microphone. Typed input works without either. The preview supports launching Notepad, Calculator, File Explorer, and Settings, plus adjusting or muting volume. Vision and multi-step AI planning are outside this preview.
+Click the floating Skydive logo to start listening. The mic stays active across requests until you click again. Right-click the logo to quit. Skydive uses local Windows desktop dictation and the default microphone. Install an English desktop speech recognizer if your current Windows language has no recognizer.
+
+Try “could you bring up Calculator for me?”, “turn the volume down”, or “open File Explorer and then show the desktop.” Skydive can launch installed apps by their Windows app names, open common folders, change volume, and open web searches in your browser. Desktop commands run offline. Web searches need internet access. The Windows app currently handles those desktop intents and explicit “then” sequences. Screen understanding and general AI planning are still pending.
 
 ### Linux
 
