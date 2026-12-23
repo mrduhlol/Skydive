@@ -81,6 +81,7 @@ class SkydiveDaemon:
     def __init__(self, *, enable_mic: bool = True, enable_brain: bool = True) -> None:
         self.enable_mic = enable_mic
         self.enable_brain = enable_brain
+        self._ctl_pipes = []
 
         if os.name == "nt":
             from skydive.windows_desktop import WindowsActions, WindowsApps, WindowsCapture, WindowsDesktop, WindowsInput
@@ -195,7 +196,14 @@ class SkydiveDaemon:
 
     async def _start_ctl_server(self) -> None:
         if os.name == "nt":
-            # The Windows HUD uses private process pipes.
+            address = "\\\\.\\pipe\\Skydive-" + uuid.uuid4().hex
+            loop = asyncio.get_running_loop()
+
+            def factory():
+                return asyncio.StreamReaderProtocol(asyncio.StreamReader(), self._handle_ctl_client)
+
+            self._ctl_pipes = await loop.start_serving_pipe(factory, address)
+            CTL_SOCK().write_text(address, encoding="ascii")
             return
         sock_path = CTL_SOCK()
         sock_path.unlink(missing_ok=True)
@@ -209,6 +217,9 @@ class SkydiveDaemon:
         if self._ctl_server:
             self._ctl_server.close()
             await self._ctl_server.wait_closed()
+        for pipe in self._ctl_pipes:
+            pipe.close()
+        self._ctl_pipes.clear()
         await self.tts.stop()
         for task in self._background:
             task.cancel()
