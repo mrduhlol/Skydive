@@ -23,8 +23,28 @@ from skydive.vision.capture import CapturedFrame, _encode
 
 user = ctypes.WinDLL("user32", use_last_error=True)
 user.GetForegroundWindow.restype = wintypes.HWND
+kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+kernel.OpenProcess.restype = wintypes.HANDLE
+kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel.QueryFullProcessImageNameW.argtypes = [
+    wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR, ctypes.POINTER(wintypes.DWORD)
+]
 WNDPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HWND, wintypes.LPARAM)
 MONPROC = ctypes.WINFUNCTYPE(wintypes.BOOL, wintypes.HMONITOR, wintypes.HDC, ctypes.POINTER(wintypes.RECT), wintypes.LPARAM)
+
+
+def _process_name(pid):
+    handle = kernel.OpenProcess(0x1000, False, pid)
+    if not handle:
+        return ""
+    try:
+        buffer = ctypes.create_unicode_buffer(1024)
+        length = wintypes.DWORD(len(buffer))
+        if kernel.QueryFullProcessImageNameW(handle, 0, buffer, ctypes.byref(length)):
+            return Path(buffer.value).stem
+        return ""
+    finally:
+        kernel.CloseHandle(handle)
 
 
 class WindowsApps(AppIndex):
@@ -92,7 +112,7 @@ class WindowsDesktop:
                     workspace = AppView(hwnd=hwnd).desktop.number
                 except (OSError, ValueError, AttributeError, RuntimeError):
                     workspace = current
-                windows.append(WindowInfo(hex(hwnd), cls.value, title.value, workspace, rect.left, rect.top,
+                windows.append(WindowInfo(hex(hwnd), _process_name(pid.value) or cls.value, title.value, workspace, rect.left, rect.top,
                                           rect.right-rect.left, rect.bottom-rect.top,
                                           fullscreen=bool(user.IsZoomed(wintypes.HWND(hwnd))), pid=pid.value))
             return True
@@ -310,7 +330,7 @@ class WindowsActions:
         zen = self.apps.entries.get("zen") if use_zen else None
         if zen:
             target = workspace or snap.active_workspace
-            windows = [w for w in snap.windows if "zen" in w.title.casefold()]
+            windows = [w for w in snap.windows if w.app_class.casefold() == "zen"]
             existing = next((w for w in windows if w.workspace_id == target), None)
             if existing:
                 await self.desktop.focus_address(existing.address)
@@ -385,5 +405,5 @@ class WindowsActions:
             else:
                 raise RuntimeError(f"{name} is unavailable on Windows")
             return ExecutionResult(True, summary, "local", (time.perf_counter()-start)*1000, action.raw_transcript)
-        except (RuntimeError, OSError, ValueError) as exc:
+        except (RuntimeError, OSError, ValueError, brightness.ScreenBrightnessError) as exc:
             return ExecutionResult(False, str(exc), "local", (time.perf_counter()-start)*1000, action.raw_transcript)
